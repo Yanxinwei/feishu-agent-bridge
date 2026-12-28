@@ -44,7 +44,7 @@ export function createQoderAdapter({ config, qoder, qoderDesktop, qoderHome, pla
   const desktopMode = qoderUsesDesktop(config, platform)
   // A locked desktop can only be served by the headless CLI, so the configured mode decides how
   // much that fallback may do unattended; unknown values stay on the safest one.
-  const cliPermissionMode = ['default', 'acceptEdits', 'bypass_permissions'].includes(config.qoder?.permissionMode)
+  const cliPermissionMode = ['default', 'accept_edits', 'bypass_permissions', 'dont_ask', 'auto'].includes(config.qoder?.permissionMode)
     ? config.qoder.permissionMode : 'default'
   const desktopDeadline = 2 * 60_000
 
