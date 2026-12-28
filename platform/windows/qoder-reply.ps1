@@ -568,7 +568,12 @@ try {
   $windows = @($root.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) |
     Where-Object { $_.Current.ProcessId -in $processIds -and $_.Current.NativeWindowHandle -ne 0 })
   $targets = @(Find-SessionTargets $windows $SessionId)
-  if ($targets.Count -eq 0) { 'session_unavailable'; exit 0 }
+  if ($targets.Count -eq 0) {
+    # Tells a locked screen apart from a task the virtualized list never rendered.
+    Write-HelperTrace ('no-targets windows=' + $windows.Count + ' hint=' + $ProjectHint +
+      ' input_desktop=' + [QoderReplyNative]::InputDesktopName())
+    'session_unavailable'; exit 0
+  }
   $target = Select-SessionTarget $targets $ProjectHint
   if ($Action -eq 'Diagnose') {
     $pages = @(Find-Controls $target.Window ([Windows.Automation.ControlType]::Document) |

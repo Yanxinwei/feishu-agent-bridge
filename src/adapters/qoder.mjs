@@ -185,14 +185,15 @@ export function createQoderAdapter({ config, qoder, qoderDesktop, qoderHome, pla
     if (status !== 'submitted') log('Qoder desktop helper: ' + (/^[a-z_]{1,40}$/.test(status) ? status : 'unknown_status'))
     const delivery = one('SELECT turn FROM qoder_desktop_deliveries WHERE message_id = ?', event.message_id)
     if (!delivery || delivery.turn || status === 'submitted') return
-    // A locked or absent desktop cannot take keystrokes, but the headless CLI resumes the same
-    // session without one, so keep the reply moving instead of asking the user to unlock first.
-    if ((status === 'interactive_desktop_unavailable' || status === 'desktop_unavailable') &&
-        qoder?.spawn && readQoderHistory(session)?.length) {
+    // A locked desktop, an absent app or a session the virtualized sidebar never rendered cannot
+    // be injected, but the headless CLI resumes the same session without any of that.
+    const cliFallback = ['interactive_desktop_unavailable', 'desktop_unavailable', 'session_unavailable']
+    if (cliFallback.includes(status) && qoder?.spawn && readQoderHistory(session)?.length) {
       sql('DELETE FROM qoder_desktop_deliveries WHERE message_id = ?', event.message_id)
       log('Qoder desktop not injectable (' + status + '), resuming through the local CLI')
-      await respond('桌面端当前不可注入（' + (status === 'interactive_desktop_unavailable' ?
-        '锁屏或不可交互' : '未打开桌面端') + '），已改用本机 Qoder CLI 续办这条回复。')
+      const blocked = status === 'interactive_desktop_unavailable' ? '锁屏或不可交互'
+        : status === 'desktop_unavailable' ? '未打开桌面端' : '未能在 Qoder 窗口中定位原会话'
+      await respond('桌面端当前不可注入（' + blocked + '），已改用本机 Qoder CLI 续办这条回复。')
       await resumeViaCli(session, event, update, respond)
       return
     }

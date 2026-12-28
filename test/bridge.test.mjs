@@ -239,6 +239,26 @@ test('Windows 锁屏时改用本机 Qoder CLI 续办，而不是要求先解锁'
   }
 })
 
+test('Windows 侧栏未渲染原会话时也改用本机 Qoder CLI 续办', async () => {
+  const { bridge, store, enqueue, calls, event } = fixture('win32', undefined,
+    { command: { async submit() { return 'session_unavailable' } }, mode:'desktop' })
+  try {
+    enqueue('UserPromptSubmit')
+    enqueue('Stop', '桌面首条回复')
+    await bridge.tick()
+    store.sql('UPDATE notifications SET message_id=?,chat_id=? WHERE thread_id=?', 'om_qroot', chat, 'qoder:'+qoderId)
+    await bridge.onReply(event('om_qmiss', '找不到也要继续', 'om_qroot'))
+    assert.equal(calls.qoder.length, 1, 'an unlocatable session must fall back to the CLI')
+    assert.deepEqual(calls.qoder[0].args.slice(2, 4), ['--permission-mode', 'default'])
+    const bodies = calls.lark.filter((args) => args.includes('+messages-reply'))
+      .map((args) => JSON.parse(args[args.indexOf('--content') + 1]).zh_cn.content[0][0].text)
+    assert.ok(bodies.some((text) => text.includes('未能在 Qoder 窗口中定位原会话')), bodies.join(' | '))
+    assert.equal(store.one('SELECT status FROM replies WHERE message_id=?','om_qmiss').status, 'qoder_completed')
+  } finally {
+    store.db.close()
+  }
+})
+
 test('Windows 桌面助手不可用时拒绝续办，没有回退到 CLI', async () => {
   const { bridge, store, enqueue, calls, event } = fixture('win32', undefined, { mode:'desktop' })
   try {
