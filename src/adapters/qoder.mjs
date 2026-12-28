@@ -42,6 +42,10 @@ export function createQoderAdapter({ config, qoder, qoderDesktop, qoderHome, pla
   const qoderRuns = new Map()
   const qoderProjects = join(qoderHome, 'projects')
   const desktopMode = qoderUsesDesktop(config, platform)
+  // A locked desktop can only be served by the headless CLI, so the configured mode decides how
+  // much that fallback may do unattended; unknown values stay on the safest one.
+  const cliPermissionMode = ['default', 'acceptEdits', 'bypass_permissions'].includes(config.qoder?.permissionMode)
+    ? config.qoder.permissionMode : 'default'
   const desktopDeadline = 2 * 60_000
 
   function qoderSession(threadId) {
@@ -174,13 +178,24 @@ export function createQoderAdapter({ config, qoder, qoderDesktop, qoderHome, pla
     update('qoder_desktop_pending')
     let status = 'send_unconfirmed'
     try {
-      status = await qoderDesktop.submit(session.session_id, prompt)
+      status = await qoderDesktop.submit(session.session_id, prompt, session.cwd)
     } catch (error) {
       log('Qoder desktop app launch failed (' + (error.code ?? error.name) + ')')
     }
     if (status !== 'submitted') log('Qoder desktop helper: ' + (/^[a-z_]{1,40}$/.test(status) ? status : 'unknown_status'))
     const delivery = one('SELECT turn FROM qoder_desktop_deliveries WHERE message_id = ?', event.message_id)
     if (!delivery || delivery.turn || status === 'submitted') return
+    // A locked or absent desktop cannot take keystrokes, but the headless CLI resumes the same
+    // session without one, so keep the reply moving instead of asking the user to unlock first.
+    if ((status === 'interactive_desktop_unavailable' || status === 'desktop_unavailable') &&
+        qoder?.spawn && readQoderHistory(session)?.length) {
+      sql('DELETE FROM qoder_desktop_deliveries WHERE message_id = ?', event.message_id)
+      log('Qoder desktop not injectable (' + status + '), resuming through the local CLI')
+      await respond('桌面端当前不可注入（' + (status === 'interactive_desktop_unavailable' ?
+        '锁屏或不可交互' : '未打开桌面端') + '），已改用本机 Qoder CLI 续办这条回复。')
+      await resumeViaCli(session, event, update, respond)
+      return
+    }
     const reasons = {
       accessibility_unavailable: 'Qoder 桌面助手需要 macOS 辅助功能授权。',
       interactive_desktop_unavailable: 'Windows 桌面处于锁屏或不可交互状态。请登录或解锁后重试。',
@@ -240,8 +255,12 @@ export function createQoderAdapter({ config, qoder, qoderDesktop, qoderHome, pla
       await respond('这个会话没有可由本机 Qoder CLI 核验的历史，暂不能从飞书续办。')
       return
     }
+    await resumeViaCli(session, event, update, respond)
+  }
+
+  async function resumeViaCli(session, event, update, respond) {
     update('qoder_running')
-    const child = qoder.spawn(['--resume', session.session_id, '--permission-mode', 'default',
+    const child = qoder.spawn(['--resume', session.session_id, '--permission-mode', cliPermissionMode,
       '--output-format', 'json', '--print', '--', event.content.trim()], {
       cwd: session.cwd, env: { ...process.env, QODER_FEISHU_MANAGED: '1' },
       stdio: ['ignore', 'pipe', 'ignore'],

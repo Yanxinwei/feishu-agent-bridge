@@ -76,7 +76,8 @@ function fixture(platform = 'darwin', qoderResult = { session_id: qoderId, resul
   }
   const bridge = createBridge({
     config:{owner,enableFrom:0,desktopCommandsFrom:0,pilot:{},pilotOnly:false,
-      qoder:desktop&&{replyMode:desktop.mode??'desktop'}},
+      qoder:desktop&&{replyMode:desktop.mode??'desktop',
+        ...(desktop.permission ? {permissionMode:desktop.permission} : {})}},
     runtime,store,factories:[...builtins.values()],log:()=>{},
   })
   const enqueue = (event,result=null,control=null) => store.sql(
@@ -210,6 +211,34 @@ test('Windows 桌面续办按原会话的 Hook 绑定飞书回复', async () => 
   }
 })
 
+test('Windows 锁屏时改用本机 Qoder CLI 续办，而不是要求先解锁', async () => {
+  const submitted = []
+  const command = { async submit(sessionId, prompt) {
+    submitted.push({ sessionId, prompt })
+    return 'interactive_desktop_unavailable'
+  } }
+  const { bridge, store, enqueue, calls, event } = fixture('win32', undefined,
+    { command, mode:'desktop', permission: 'bypass_permissions' })
+  try {
+    enqueue('UserPromptSubmit')
+    enqueue('Stop', '桌面首条回复')
+    await bridge.tick()
+    store.sql('UPDATE notifications SET message_id=?,chat_id=? WHERE thread_id=?', 'om_qroot', chat, 'qoder:'+qoderId)
+    await bridge.onReply(event('om_qlock', '锁屏也要继续', 'om_qroot'))
+    assert.deepEqual(submitted, [{ sessionId:qoderId, prompt:'锁屏也要继续' }])
+    assert.equal(calls.qoder.length, 1, 'a locked desktop must fall back to the CLI')
+    assert.deepEqual(calls.qoder[0].args.slice(0, 2), ['--resume', qoderId])
+    assert.deepEqual(calls.qoder[0].args.slice(2, 4), ['--permission-mode', 'bypass_permissions'])
+    const bodies = calls.lark.filter((args) => args.includes('+messages-reply'))
+      .map((args) => JSON.parse(args[args.indexOf('--content') + 1]).zh_cn.content[0][0].text)
+    assert.ok(bodies.some((text) => text.includes('已改用本机 Qoder CLI 续办')), bodies.join(' | '))
+    assert.equal(store.one('SELECT status FROM replies WHERE message_id=?','om_qlock').status, 'qoder_completed')
+    assert.equal(store.one('SELECT COUNT(*) AS n FROM qoder_desktop_deliveries').n, 0)
+  } finally {
+    store.db.close()
+  }
+})
+
 test('Windows 桌面助手不可用时拒绝续办，没有回退到 CLI', async () => {
   const { bridge, store, enqueue, calls, event } = fixture('win32', undefined, { mode:'desktop' })
   try {
@@ -274,9 +303,10 @@ test('Windows 桌面助手使用 PowerShell 传入原会话 ID，串行处理私
     '#!/usr/bin/env node',
     'const assert = require("node:assert/strict")',
     'const {readFileSync} = require("node:fs")',
-    'const [logo, profile, interactive, apartment, policy, policyValue, file, helper, action, mode, session, id] = process.argv.slice(2)',
-    'assert.deepEqual([logo,profile,interactive,apartment,policy,policyValue,file,action,mode,session,id],',
-    '  ["-NoLogo","-NoProfile","-NonInteractive","-STA","-ExecutionPolicy","Bypass","-File","-Action","Submit","-SessionId",' + JSON.stringify(qoderId) + '])',
+    'const [logo, profile, interactive, apartment, policy, policyValue, file, helper, action, mode, session, id, hintName, hint] = process.argv.slice(2)',
+    'assert.deepEqual([logo,profile,interactive,apartment,policy,policyValue,file,action,mode,session,id,hintName,hint],',
+    '  ["-NoLogo","-NoProfile","-NonInteractive","-STA","-ExecutionPolicy","Bypass","-File","-Action","Submit","-SessionId",' +
+      JSON.stringify(qoderId) + ',"-ProjectHint","C:\\work\\price-center2"])',
     'assert.ok(helper.endsWith("/platform/windows/qoder-reply.ps1"))',
     'assert.equal(readFileSync(0,"utf8"), ' + JSON.stringify(prompt) + ')',
     'console.log("submitted")',
@@ -284,8 +314,8 @@ test('Windows 桌面助手使用 PowerShell 传入原会话 ID，串行处理私
   const runtime = createRuntime({ qoder: { replyMode: 'desktop', command: ['legacy.cmd'] } }, root, {
     platform: 'win32', env: { SystemRoot: root }, home: root,
   })
-  assert.equal(runtime.qoder, null)
-  const first = runtime.qoderDesktop.submit(qoderId, prompt)
+  assert.ok(runtime.qoder?.spawn, 'Windows keeps a CLI launcher for the locked-screen fallback')
+  const first = runtime.qoderDesktop.submit(qoderId, prompt, 'C:\\work\\price-center2')
   assert.equal(await runtime.qoderDesktop.submit(qoderId, 'second'), 'desktop_busy')
   assert.equal(await first, 'submitted')
 })
@@ -330,7 +360,7 @@ test('Windows CLI 模式运行 qodercli.exe，桌面模式不启动 CLI', async 
     platform: 'win32', env: { SystemRoot: root }, home: root,
   }), /\.exe/)
   const desktop = createRuntime({}, root, { platform: 'win32', env: { SystemRoot: root }, home: root })
-  assert.equal(desktop.qoder, null)
+  assert.ok(desktop.qoder?.spawn, 'desktop mode keeps a launcher for the locked-screen fallback')
 })
 
 test('Windows 优先使用 npm 包内的原生程序，保留启动器的更新恢复', (t) => {
