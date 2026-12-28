@@ -214,13 +214,9 @@ function Open-SessionPage($Target, [Guid]$Id) {
   while ($attempt -lt 2 -and [DateTime]::UtcNow -lt $deadline) {
     $attempt++
     if ((Get-RouteSessionId (Get-ControlValue $Target.Link)) -ne $Id) { return $null }
-    # InvokePattern is offered by these links but does not always navigate. Focusing the link and
-    # pressing Space is the fallback that behaves like a real click.
+    # InvokePattern is offered by these links but does not always navigate, so retry it while polling.
     $invoke = Get-InvokePattern $Target.Link
     if ($null -ne $invoke) { try { $invoke.Invoke() } catch {} }
-    try { $Target.Link.SetFocus() } catch {}
-    $native = 'QoderReplyNative' -as [type]
-    if ($native) { [void]$native::ActivateFocused() }
     $pause = [DateTime]::UtcNow.AddSeconds(1.5)
     while ([DateTime]::UtcNow -lt $pause -and [DateTime]::UtcNow -lt $deadline) {
       # Each probe walks the whole subtree, so poll gently to keep the deadline meaningful.
@@ -524,14 +520,6 @@ public static class QoderReplyNative
         } finally { CloseDesktop(desktop); }
     }
 
-    // InvokePattern on sidebar links is offered but not always wired, so a focused Space press is
-    // kept as the activation fallback.
-    public static bool ActivateFocused()
-    {
-        if (!IsInteractiveDesktop()) return false;
-        Input[] keys = new[] { Key(0x20, false), Key(0x20, true) };
-        return SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(Input))) == keys.Length;
-    }
 
     public static bool SendShortcut(IntPtr window, bool paste)
     {
